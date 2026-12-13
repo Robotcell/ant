@@ -126,7 +126,9 @@ times compare and sort as numbers and times. It works in conditions, `Col`,
 `OrderBy`, `GroupBy`, aggregates, `Pluck` and `Into`; it is never written, so
 `Set`, `Inc`, `Omit`, `ant.F` and `Configure` refuse it with `ant.ErrJSONPath`.
 A missing key and a JSON null are both `NULL`; `ant.JSONHas` asks if the key is
-there. An object, array or map inside is for the JSON conditions and `IsNull`;
+there. A type that writes its own JSON (a decimal, a uuid) is text: `Eq` and `In`
+work, `Gt`/`Lt`/`Between` are refused. `After` cannot order by such a probe; `Page`
+and `Chunk` can. A json key with `<`, `>`, `&` or a leading `-` is refused. An object, array or map inside is for the JSON conditions and `IsNull`;
 read a map's key with `ant.JSONText`:
 
 ```go

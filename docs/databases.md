@@ -127,9 +127,13 @@ Error helpers mean the same everywhere. `ant.IsUniqueViolation` works on all fiv
 
 **JSON.** A probe into an `ant.JSON` column, as `&Users.Meta.V.Address.City`, and `ant.JSONText`, `JSONContains`, `JSONHasKey`, `JSONHas` and `JSONLength` work on all five databases, each in its own syntax (decisions 217 and 218): `->`/`->>` and jsonb operators on PostgreSQL, `JSON_EXTRACT`, `JSON_VALUE` and `JSON_CONTAINS` on MySQL (8.0.21 or later) and MariaDB, `json_extract`, `json_type` and `json_each` on SQLite, and `JSON_VALUE`, `JSON_QUERY` and `OPENJSON` on SQL Server. A missing key and a JSON null read as NULL everywhere. What still differs:
 
-- PostgreSQL's conditions need a `jsonb` column, as `ant.JSON`'s is; reading values works on `json` too.
+- PostgreSQL's conditions need a `jsonb` column, as `ant.JSON`'s is; reading values works on `json` too. On a `json` column, `JSONHas`, `JSONHasKey`, `JSONLength` and `JSONContains` fail with PostgreSQL's own error.
 - `JSONContains` on MySQL and MariaDB uses `JSON_CONTAINS`, which also matches a scalar inside a nested array, as `{"a":["x"]}` containing `{"a":"x"}`; PostgreSQL's `@>`, and ant's spelled-out condition on SQLite and SQL Server, match a scalar in an array only at the path asked for. On SQLite and SQL Server it is one `EXISTS` per array element of the value, and a number compares as a float on SQL Server.
-- A time inside a document compares in UTC: to the millisecond on SQLite, the microsecond on MySQL and MariaDB, and 100 ns on SQL Server.
+- A time inside a document compares in UTC: to the microsecond on PostgreSQL, MySQL and MariaDB, the millisecond on SQLite, and 100 ns on SQL Server. A time with nanoseconds the database drops matches nothing on PostgreSQL and SQL Server, which round the stored text, as a plain time column does.
+- A `uint`, `uint64` or `uintptr` compares as `numeric` on PostgreSQL, `UNSIGNED` on MySQL and MariaDB and `decimal(20, 0)` on SQL Server. SQLite reads one past the largest int64 as a real: it compares by that value, and reading it into a `uint64` fails.
+- A type that writes its own JSON, as a decimal or a uuid, is read as text: `Eq`, `Ne`, `In` and `Like` work, `Gt`, `Gte`, `Lt`, `Lte` and `Between` are refused with `ErrJSONPath`, and `OrderBy` orders it as text.
+- A key that encoding/json escapes (`<`, `>`, `&`, U+2028, U+2029), or one that starts with `-`, is refused with `ErrJSONPath` on every database, in a json tag and in `JSONText` and `JSONHasKey`: SQL Server and MariaDB do not find it.
+- `After` cannot order by a probe into a document, and says so with `ErrJSONPath`; `Page` and `Chunk` can.
 - SQL Server's `JSON_VALUE` reads a string of at most 4000 characters, and a longer one as NULL.
 - Text inside a document compares case-sensitively on PostgreSQL, SQLite and MySQL (`utf8mb4_bin`), and by the connection's collation on MariaDB and the database's on SQL Server, which ignore case by default.
 - `JSONText` of an object or an array gives its JSON text on PostgreSQL, MySQL, MariaDB and SQLite, and NULL on SQL Server, whose `JSON_VALUE` reads only scalars.

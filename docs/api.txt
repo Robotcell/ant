@@ -836,6 +836,7 @@ qb: const JSONInteger
 qb: const JSONScalarText
 qb: const JSONText
 qb: const JSONTime
+qb: const JSONUnsigned
 qb: const LeftJoin
 qb: const NullsDefault
 qb: const NullsFirst
