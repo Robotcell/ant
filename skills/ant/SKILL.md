@@ -567,4 +567,6 @@ without a database.
 - If the project uses antvet, run it: `go vet -vettool=$(which antvet) ./...`. It
   catches wrong-model and non-probe pointers, wrong key types, and changes saved
   through a context that did not load them. Install it with
-  `go install github.com/skudra-go/ant/tools/antvet/cmd/antvet@latest`.
+  `go install github.com/skudra-go/ant/tools/antvet/cmd/antvet@latest`. A
+  project whose `.golangci.yml` enables `antvet` runs it with its `custom-gcl`
+  (`./custom-gcl run ./...`) instead.
