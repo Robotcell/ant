@@ -157,6 +157,11 @@ var fieldFuncs = map[string]fields{
 	"Toggle":        {3, 1},
 	"IsDirty":       {1, 1},
 	"Original":      {1, 1},
+	"JSONText":      first,
+	"JSONContains":  first,
+	"JSONHasKey":    first,
+	"JSONHas":       first,
+	"JSONLength":    first,
 }
 
 // fieldMethods lists the methods of ant's query builders whose first argument
