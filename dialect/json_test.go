@@ -190,3 +190,55 @@ func TestRenderJSONContains(t *testing.T) {
 		})
 	}
 }
+
+// An unsigned integer is read as a type that holds every uint64, and one past
+// the largest int64, which database/sql binds on no driver of SQLite or SQL
+// Server, is bound as the value each compares it with; a time on MySQL and
+// MariaDB is bound as text in UTC, so the zero time is not 0000-00-00 (#521).
+func TestRenderJSONUnsignedAndTimeOperands(t *testing.T) {
+	doc := qb.Column{Table: &qb.TableRef{Name: "users"}, Name: "meta"}
+	big := qb.JSONValue{Doc: doc, Path: []string{"big"}, As: qb.JSONUnsigned}
+	at := qb.JSONValue{Doc: doc, Path: []string{"at"}, As: qb.JSONTime}
+	huge := uint64(1 << 63)
+
+	want := map[string]struct {
+		sql string
+		arg any
+	}{
+		"postgres": {`CAST(("users"."meta" ->> 'big') AS numeric) = $1`, huge},
+		"mysql":    {"JSON_VALUE(`users`.`meta`, '$.\"big\"' RETURNING UNSIGNED) = ?", huge},
+		"mariadb":  {"CAST(JSON_VALUE(`users`.`meta`, '$.\"big\"') AS UNSIGNED) = ?", huge},
+		"sqlite":   {`json_extract("users"."meta", '$."big"') = ?`, float64(huge)},
+		"sqlserver": {
+			`CAST(JSON_VALUE([users].[meta], N'$."big"') AS decimal(20, 0)) = @p1`,
+			"9223372036854775808",
+		},
+	}
+
+	for name, w := range want {
+		t.Run(name, func(t *testing.T) {
+			got, args := jsonWhere(
+				t,
+				jsonDialects[name],
+				qb.Compare{Left: big, Op: qb.OpEq, Right: qb.Param{Value: &huge}},
+			)
+			require.Equal(t, w.sql, got)
+			require.Len(t, args, 1)
+
+			if p, ok := args[0].(*uint64); ok {
+				require.Equal(t, w.arg, *p)
+			} else {
+				require.Equal(t, w.arg, args[0])
+			}
+		})
+	}
+
+	for _, name := range []string{"mysql", "mariadb"} {
+		_, args := jsonWhere(
+			t,
+			jsonDialects[name],
+			qb.Compare{Left: at, Op: qb.OpEq, Right: qb.Param{Value: qb.Secret{V: time.Time{}}}},
+		)
+		require.Equal(t, []any{qb.Secret{V: "0001-01-01 00:00:00"}}, args, name)
+	}
+}

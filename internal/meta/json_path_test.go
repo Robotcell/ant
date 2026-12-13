@@ -153,9 +153,10 @@ func splitJSONPath(path string) []string {
 	return append(out, path[start:])
 }
 
-// A tag name encoding/json reads as written is the key, "-," included, and one
-// with a character it reserves is refused, since encoding/json has read such a
-// name more than one way. The tags are built at run time: staticcheck reports
+// A tag name encoding/json reads as written is the key. One with a character
+// it reserves is refused, since encoding/json has read such a name more than
+// one way, and so is one it escapes or one that starts with -, which databases
+// read differently. The tags are built at run time: staticcheck reports
 // them in a struct literal, which is what makes them worth testing (#521).
 func TestJSONMemberTagNames(t *testing.T) {
 	member := func(tag string) (string, bool, error) {
@@ -171,7 +172,6 @@ func TestJSONMemberTagNames(t *testing.T) {
 	}
 
 	for tag, want := range map[string]string{
-		`json:"-,"`:         "-",
 		`json:"a b.c"`:      "a b.c",
 		`json:",omitempty"`: "F",
 	} {
@@ -181,7 +181,17 @@ func TestJSONMemberTagNames(t *testing.T) {
 		}
 	}
 
-	for _, tag := range []string{`json:"it's"`, `json:"back\\slash"`} {
+	for _, tag := range []string{
+		`json:"it's"`,
+		`json:"back\\slash"`,
+		`json:"-,"`,
+		`json:"-1"`,
+		`json:"a<b"`,
+		`json:"a>b"`,
+		`json:"a&b"`,
+		"json:\"a\u2028b\"",
+		"json:\"a\u2029b\"",
+	} {
 		if _, _, err := member(tag); err == nil {
 			t.Errorf("%s: no error", tag)
 		}

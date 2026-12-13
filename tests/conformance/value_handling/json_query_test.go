@@ -31,6 +31,18 @@ type Person struct {
 	Boss *Person `json:"boss,omitempty"`
 }
 
+// Code writes its own JSON, as a decimal or a uuid does, so a probe reads it as
+// text.
+type Code string
+
+func (c Code) MarshalText() ([]byte, error) { return []byte(c), nil }
+
+func (c *Code) UnmarshalText(b []byte) error {
+	*c = Code(b)
+
+	return nil
+}
+
 // Profile is the document of a JSON column, with a value of every type a probe
 // reads.
 type Profile struct {
@@ -48,6 +60,11 @@ type Profile struct {
 	Lead    *Person           `json:"lead,omitempty"`
 	Secret  string            `json:"-"`
 	Hidden  string            `json:"Hidden,string"`
+	Big     uint64            `json:"big"`
+	Code    Code              `json:"code"`
+	Zero    time.Time         `json:"zero"`
+	Amp     string            `json:"a<b&c"`
+	Dash    string            `json:"-x"`
 }
 
 // Member holds a Profile as JSON.
@@ -118,6 +135,8 @@ func openMembers(t *testing.T, target testdb.Target) (*MemberDB, *Member, *Membe
 				},
 				Label: "ü",
 				Lead:  &Person{Name: "Ann", Boss: &Person{Name: "Bo"}},
+				Big:   1 << 63,
+				Code:  "b",
 			},
 		},
 	}
@@ -131,6 +150,8 @@ func openMembers(t *testing.T, target testdb.Target) (*MemberDB, *Member, *Membe
 				Score:   10.25,
 				Joined:  time.Date(2026, 1, 2, 13, 0, 0, 0, time.UTC),
 				Tags:    []string{"rust"},
+				Big:     5,
+				Code:    "a",
 			},
 		},
 	}
@@ -307,6 +328,83 @@ func TestJSONProbes(t *testing.T) {
 			)
 		})
 
+		// A uint64 past the largest int64 compares as the number it is, where a
+		// cast to a signed integer overflowed or read it wrong (#521).
+		t.Run("unsigned integers", func(t *testing.T) {
+			require.Equal(t, []int64{1}, ids(t, ant.Gt(&Members.Meta.V.Big, uint64(10))))
+			require.Equal(t, []int64{1}, ids(t, ant.Eq(&Members.Meta.V.Big, uint64(1<<63))))
+			require.Equal(t, []int64{2}, ids(t, ant.Lt(&Members.Meta.V.Big, uint64(1<<63))))
+
+			got, err := ant.Pluck(ctx, db.Members.OrderBy(&Members.Meta.V.Big), &Members.ID)
+			require.NoError(t, err)
+			require.Equal(t, []int64{2, 1}, got)
+
+			bigs, err := ant.Pluck(ctx, db.Members.OrderBy(&Members.ID), &Members.Meta.V.Big)
+
+			if target.Name == "sqlite" {
+				// SQLite reads an integer past the largest int64 as a real,
+				// which compares as one but reads into no uint64.
+				require.Error(t, err)
+
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(t, []uint64{1 << 63, 5}, bigs)
+		})
+
+		// A zero time, which a document holds for a field never set, matches
+		// time.Time{} on every database (#521).
+		t.Run("zero time", func(t *testing.T) {
+			require.Equal(t, []int64{1, 2}, ids(t, ant.Eq(&Members.Meta.V.Zero, time.Time{})))
+			require.Equal(t, []int64{1, 2}, ids(t, ant.In(&Members.Meta.V.Zero, time.Time{})))
+			require.Empty(t, ids(t, ant.Gt(&Members.Meta.V.Zero, time.Time{})))
+		})
+
+		// A type that writes its own JSON is read as text: equal or not, but
+		// not ordered by its value, which text would get wrong (#521).
+		t.Run("a type that writes its own JSON", func(t *testing.T) {
+			require.Equal(t, []int64{1}, ids(t, ant.Eq(&Members.Meta.V.Code, Code("b"))))
+			require.Equal(t, []int64{2}, ids(t, ant.In(&Members.Meta.V.Code, Code("a"), Code("c"))))
+
+			for name, cond := range map[string]ant.Cond{
+				"Gt":      ant.Gt(&Members.Meta.V.Code, Code("a")),
+				"Gte":     ant.Gte(&Members.Meta.V.Code, Code("a")),
+				"Lt":      ant.Lt(&Members.Meta.V.Code, Code("a")),
+				"Lte":     ant.Lte(&Members.Meta.V.Code, Code("a")),
+				"Between": ant.Between(&Members.Meta.V.Code, Code("a"), Code("b")),
+			} {
+				_, _, err := db.Members.Where(cond).ToSQL()
+				require.ErrorIs(t, err, ant.ErrJSONPath, name)
+				require.ErrorContains(t, err, "as text", name)
+			}
+
+			got, err := ant.Pluck(ctx, db.Members.OrderBy(&Members.Meta.V.Code), &Members.ID)
+			require.NoError(t, err)
+			require.Equal(t, []int64{2, 1}, got, "ordered as text")
+		})
+
+		// Keyset paging seeks by columns; Chunk pages by offset, so it orders
+		// by a value inside the document (#521).
+		t.Run("paging", func(t *testing.T) {
+			_, err := db.Members.OrderBy(&Members.Meta.V.Age).After(ctx, "", 1)
+			require.ErrorIs(t, err, ant.ErrJSONPath)
+			require.ErrorContains(t, err, "JSON")
+			require.NotErrorIs(t, err, ant.ErrCursor)
+
+			var chunked []int64
+
+			err = db.Members.OrderBy(&Members.Meta.V.Age).Chunk(ctx, 1, func(page []*Member) error {
+				for _, m := range page {
+					chunked = append(chunked, m.ID)
+				}
+
+				return nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, []int64{2, 1}, chunked)
+		})
+
 		// A probe into the value is read, never written or configured, and one
 		// that names nothing encoding/json writes is refused, naming it.
 		t.Run("refusals", func(t *testing.T) {
@@ -328,6 +426,12 @@ func TestJSONProbes(t *testing.T) {
 				"an array":            ant.Col(&Members.Meta.V.Tags).IsNotNull(),
 				"JSONHas of a column": ant.JSONHas(&Members.Meta),
 				"EqCol of objects":    ant.EqCol(&Members.Meta.V.Address, &Members.Meta.V.Address),
+				"Between objects":     ant.Between(&Members.Meta.V.Address, Place{}, Place{}),
+				"Like of an object":   ant.Like(&Members.Meta.V.Address, "x%"),
+				"InSub of an array": ant.InSub(
+					&Members.Meta.V.Tags,
+					ant.SubOf(db.Members.Query(), &Members.Meta.V.Tags),
+				),
 			} {
 				_, _, err := db.Members.Where(cond).ToSQL()
 				require.ErrorIs(t, err, ant.ErrJSONPath, name)
@@ -338,6 +442,19 @@ func TestJSONProbes(t *testing.T) {
 
 			_, err = ant.Pluck(ctx, db.Members.Query(), &Members.Meta.V.Address)
 			require.ErrorIs(t, err, ant.ErrJSONPath)
+
+			// A key encoding/json escapes (<, >, &, U+2028, U+2029), or one
+			// that starts with -, reads differently on each database, so it is
+			// refused on all of them, naming the field and the key (#521).
+			for key, field := range map[string]*string{
+				"a<b&c": &Members.Meta.V.Amp,
+				"-x":    &Members.Meta.V.Dash,
+			} {
+				_, _, err := db.Members.Where(ant.Eq(field, "x")).ToSQL()
+				require.ErrorIs(t, err, ant.ErrJSONPath, key)
+				require.ErrorContains(t, err, key)
+				require.ErrorContains(t, err, "json tag")
+			}
 
 			// An object or an array is there or not, which IsNull asks.
 			require.Equal(t, []int64{1, 2}, ids(t, ant.IsNotNull(&Members.Meta.V.Address)))
@@ -517,6 +634,26 @@ func TestJSONConditions(t *testing.T) {
 			require.Empty(t, ids(t, ant.JSONHasKey(&Members.Meta, "missing")))
 		})
 
+		// The keys a probe refuses are refused as strings too (#521, #523).
+		t.Run("keys read differently on each database", func(t *testing.T) {
+			for _, key := range []string{"a<b", "a>b", "a&b", "a\u2028b", "a\u2029b", "-", "-1"} {
+				for name, cond := range map[string]ant.Cond{
+					"JSONHasKey": ant.JSONHasKey(&Members.Meta, key),
+					"JSONText":   ant.JSONText(&Members.Meta, "address", key).IsNull(),
+				} {
+					_, _, err := db.Members.Where(cond).ToSQL()
+					require.ErrorIs(t, err, ant.ErrJSONPath, "%s %q", name, key)
+				}
+			}
+
+			require.Equal(
+				t,
+				[]int64{1},
+				ids(t, ant.JSONHasKey(&Members.Meta.V.Extra, "a.b")),
+				"a dot is no dash",
+			)
+		})
+
 		t.Run("length", func(t *testing.T) {
 			require.Equal(t, []int64{1}, ids(t, ant.JSONLength(&Members.Meta.V.Tags).Gt(1)))
 			require.Equal(t, []int64{2}, ids(t, ant.JSONLength(&Members.Meta.V.Tags).Eq(1)))
@@ -641,5 +778,63 @@ func TestJSONProbesHideSensitiveValues(t *testing.T) {
 		require.NotEmpty(t, logs.String())
 		require.NotContains(t, logs.String(), "hunter")
 		require.Contains(t, logs.String(), "[redacted]")
+	})
+}
+
+// Note keeps its document in PostgreSQL's json type, not jsonb.
+type Note struct {
+	ID   int64
+	Body ant.JSON[Place]
+}
+
+func (Note) Configure(b *ant.ModelBuilder[Note]) {
+	b.Table("json_notes")
+	b.Column(&Notes.Body).Type("json")
+}
+
+var Notes = ant.Fields[Note]()
+
+type NoteDB struct {
+	ant.Context
+	Notes ant.Table[Note]
+}
+
+// On a json column, not jsonb, PostgreSQL reads values through a probe and
+// JSONText, and refuses the conditions that need jsonb's operators and
+// functions with its own error: ant cannot tell the column's type from the
+// model alone, as a json column on MySQL takes them all (#523).
+func TestJSONConditionsOnPostgresJSON(t *testing.T) {
+	testdb.ForOnly(t, []string{"postgres"}, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+
+		db, err := ant.Open[NoteDB](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+
+		require.NoError(t, db.EnsureCreated(ctx))
+		t.Cleanup(func() { _ = db.EnsureDeleted(context.Background()) })
+
+		require.NoError(
+			t,
+			db.Notes.Insert(ctx, &Note{Body: ant.JSON[Place]{V: Place{City: "Riga"}}}),
+		)
+
+		n, err := db.Notes.Where(ant.Eq(&Notes.Body.V.City, "Riga")).Count(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, n)
+
+		n, err = db.Notes.Where(ant.JSONText(&Notes.Body, "city").Eq("Riga")).Count(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, n)
+
+		for name, cond := range map[string]ant.Cond{
+			"JSONHas":      ant.JSONHas(&Notes.Body.V.City),
+			"JSONHasKey":   ant.JSONHasKey(&Notes.Body, "city"),
+			"JSONLength":   ant.JSONLength(&Notes.Body).Gt(0),
+			"JSONContains": ant.JSONContains(&Notes.Body, map[string]string{"city": "Riga"}),
+		} {
+			_, err := db.Notes.Where(cond).Count(ctx)
+			require.ErrorContains(t, err, "does not exist", name)
+		}
 	})
 }
