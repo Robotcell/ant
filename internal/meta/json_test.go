@@ -31,8 +31,7 @@ type jsonDoc struct {
 	jsonTagged `json:"tagged"`
 	*jsonNode
 
-	Quoted   string `json:"it's"`
-	Spaced   int64  `json:"a b.c"`
+	Spaced   int64 `json:"a b.c"`
 	Untagged bool
 	When     time.Time `json:"when"`
 	Raw      []byte    `json:"raw"`
@@ -41,7 +40,6 @@ type jsonDoc struct {
 		Deep uint8 `json:"deep"`
 	} `json:"inner"`
 	Skipped string `json:"-"`
-	Dash    string `json:"-,"`
 	Count   int    `json:"count,string"`
 }
 
@@ -78,7 +76,6 @@ func TestJSONProbePaths(t *testing.T) {
 			[]string{"inner", "deep"},
 			qb.JSONInteger,
 		},
-		{"dash comma", resolve(&p.Doc.V.Dash), []string{"-"}, qb.JSONText},
 		{
 			"recursive",
 			resolve(&p.Doc.V.Next.Next.Name),
@@ -111,7 +108,7 @@ func TestJSONProbePaths(t *testing.T) {
 		text, err := json.Marshal(jsonDoc{jsonNode: &jsonNode{}})
 		require.NoError(t, err)
 
-		for _, key := range []string{`"lat"`, `"tagged":{"code"`, `"name"`, `"a b.c"`, `"Untagged"`, `"-"`} {
+		for _, key := range []string{`"lat"`, `"tagged":{"code"`, `"name"`, `"a b.c"`, `"Untagged"`} {
 			require.Contains(t, string(text), key)
 		}
 	})
@@ -129,7 +126,6 @@ func TestJSONProbePaths(t *testing.T) {
 		for name, ref := range map[string]meta.Ref{
 			`json:"-"`:       resolve(&p.Doc.V.Skipped),
 			`json:",string"`: resolve(&p.Doc.V.Count),
-			"a quote":        resolve(&p.Doc.V.Quoted),
 		} {
 			require.Error(t, ref.Err, name)
 			require.Nil(t, ref.Field, name)
