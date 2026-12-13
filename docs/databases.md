@@ -125,6 +125,16 @@ Error helpers mean the same everywhere. `ant.IsUniqueViolation` works on all fiv
 
 **Parameters.** Limits differ: 65,535 on PostgreSQL and MySQL, 32,766 on SQLite, and about 2,100 on SQL Server, where ant stays at 2,000. `InsertMany`, `SaveChanges`, and `Include` split their work to fit. Your own `In` with a long list does not.
 
+**JSON.** A probe into an `ant.JSON` column, as `&Users.Meta.V.Address.City`, and `ant.JSONText`, `JSONContains`, `JSONHasKey`, `JSONHas` and `JSONLength` work on all five databases, each in its own syntax (decisions 217 and 218): `->`/`->>` and jsonb operators on PostgreSQL, `JSON_EXTRACT`, `JSON_VALUE` and `JSON_CONTAINS` on MySQL (8.0.21 or later) and MariaDB, `json_extract`, `json_type` and `json_each` on SQLite, and `JSON_VALUE`, `JSON_QUERY` and `OPENJSON` on SQL Server. A missing key and a JSON null read as NULL everywhere. What still differs:
+
+- PostgreSQL's conditions need a `jsonb` column, as `ant.JSON`'s is; reading values works on `json` too.
+- `JSONContains` on MySQL and MariaDB uses `JSON_CONTAINS`, which also matches a scalar inside a nested array, as `{"a":["x"]}` containing `{"a":"x"}`; PostgreSQL's `@>`, and ant's spelled-out condition on SQLite and SQL Server, match a scalar in an array only at the path asked for. On SQLite and SQL Server it is one `EXISTS` per array element of the value, and a number compares as a float on SQL Server.
+- A time inside a document compares in UTC: to the millisecond on SQLite, the microsecond on MySQL and MariaDB, and 100 ns on SQL Server.
+- SQL Server's `JSON_VALUE` reads a string of at most 4000 characters, and a longer one as NULL.
+- Text inside a document compares case-sensitively on PostgreSQL, SQLite and MySQL (`utf8mb4_bin`), and by the connection's collation on MariaDB and the database's on SQL Server, which ignore case by default.
+- `JSONText` of an object or an array gives its JSON text on PostgreSQL, MySQL, MariaDB and SQLite, and NULL on SQL Server, whose `JSON_VALUE` reads only scalars.
+- A key path, never a value, is written into the statement, quoted, so an expression index on the same expression serves the query. On MySQL and MariaDB a path with a backslash or a double quote in a key is bound instead, since a literal there reads a backslash by `sql_mode`.
+
 **Types.** `postgres.Array`, `postgres.JSONSet`, `postgres.Vector`, and the rest of `dialect/postgres` need PostgreSQL. A `postgres.Array` holds plain values, so reading an array with a NULL element is an error, not the text `NULL`, `false`, or zero. `Collate` quotes its name, which SQL Server does not accept.
 
 **Column types.** On PostgreSQL, `EnsureCreated` and migrations give a type PostgreSQL has a column for that column: `time.Duration` is `interval`, `net.IP` and `netip.Addr` are `inet`, `netip.Prefix` is `cidr`, `json.RawMessage` and a map with string keys are `jsonb`, and `github.com/shopspring/decimal`'s `Decimal` is `numeric`. A slice of a type that maps is an array of it, as `[]string` is `text[]`, unless the slice is a `Valuer` or a `Scanner`, which says itself how it is stored. A `netip.Addr` or `netip.Prefix` column allows `NULL`, which pgx writes for the zero value. A `cidr` refuses a prefix with bits set past its mask: call `Masked` on it, or name the column `inet`.

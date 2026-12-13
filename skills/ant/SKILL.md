@@ -120,6 +120,43 @@ Mistakes the compiler can't see, which return an error when the query runs:
 Calls that take columns of mixed types take `ant.FieldRef`, made with
 `ant.F(&Users.Name)`.
 
+A field pointer reaches inside an `ant.JSON[T]` column through its `V`, and names
+the value at its `json` keys, read as its Go type on every database: numbers and
+times compare and sort as numbers and times. It works in conditions, `Col`,
+`OrderBy`, `GroupBy`, aggregates, `Pluck` and `Into`; it is never written, so
+`Set`, `Inc`, `Omit`, `ant.F` and `Configure` refuse it with `ant.ErrJSONPath`.
+A missing key and a JSON null are both `NULL`; `ant.JSONHas` asks if the key is
+there. An object, array or map inside is for the JSON conditions and `IsNull`;
+read a map's key with `ant.JSONText`:
+
+```go
+type Meta struct {
+	Address struct {
+		City string `json:"city"`
+	} `json:"address"`
+	Level int      `json:"level"`
+	Tags  []string `json:"tags"`
+}
+
+type Account struct {
+	ID   int64
+	Meta ant.JSON[Meta]
+}
+
+var Accounts = ant.Fields[Account]()
+
+// accounts is a Table[Account] field of the database struct.
+func vips(ctx context.Context, accounts *ant.Table[Account]) ([]string, error) {
+	return ant.Pluck(ctx, accounts.Where(
+		ant.Eq(&Accounts.Meta.V.Address.City, "Riga"),
+		ant.Gt(&Accounts.Meta.V.Level, 10),
+		ant.JSONContains(&Accounts.Meta.V.Tags, []string{"vip"}),
+		ant.JSONHasKey(&Accounts.Meta, "address"),
+		ant.JSONLength(&Accounts.Meta.V.Tags).Gt(0),
+	).OrderBy(&Accounts.Meta.V.Level), &Accounts.Meta.V.Address.City)
+}
+```
+
 ## Models
 
 - Table names are the struct name in snake case, plural: `OrderItem` is
@@ -471,7 +508,7 @@ err := db.Tx(ctx, func(tx *AppDB) error {
 Match with `errors.Is` and `errors.As`, never by text. The common ones:
 `ErrNotFound`, `ErrMultipleRows`, `ErrNoCondition`, `ErrConcurrency`,
 `ErrConcurrentUse`, `ErrUnsupported` (the database can't do it; ant refuses before
-sending SQL), `ErrNotProbe`, `ErrWrongModel`, `ErrKeyType`, `ErrNoForeignKey`,
+sending SQL), `ErrNotProbe`, `ErrWrongModel`, `ErrJSONPath`, `ErrKeyType`, `ErrNoForeignKey`,
 `ErrPaging` (a page number or size below 1, or a negative `Limit` or `Offset`: a
 client's mistake when it comes from a request), `ErrCursor`, and `ErrQueryInEach`.
 `ant.FailedSQL(err)` returns the statement behind an error, without values. A table

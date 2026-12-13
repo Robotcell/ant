@@ -441,6 +441,11 @@ ant: func IsNull[V any](field *V) Cond
 ant: func IsRetryable(err error) bool
 ant: func IsUniqueViolation(err error) bool
 ant: func Isolation(level sql.IsolationLevel) TxOption
+ant: func JSONContains[V any](field *V, value any) Cond
+ant: func JSONHasKey[V any](field *V, key string) Cond
+ant: func JSONHas[V any](field *V) Cond
+ant: func JSONLength[V any](field *V) Expr[int]
+ant: func JSONText[V any](field *V, path ...string) Expr[string]
 ant: func JoinLateral[T, J any](q *Query[T], sub *Query[J], on ...Cond) *Join2[T, J]
 ant: func JoinSub[T, J any](q *Query[T], sub *Query[J], on ...Cond) *Join2[T, J]
 ant: func KindOf(err error) ErrorKind
@@ -621,6 +626,7 @@ ant: var ErrCursor
 ant: var ErrCycle
 ant: var ErrIncludeInEach
 ant: var ErrIncludeInSubquery
+ant: var ErrJSONPath
 ant: var ErrKeyChanged
 ant: var ErrKeyType
 ant: var ErrMultipleRows
@@ -676,6 +682,11 @@ dialect: const DefaultKeyword
 dialect: const DistinctNullsOrder
 dialect: const ExplainPlan
 dialect: const FullJoin
+dialect: const JSONMariaDB
+dialect: const JSONMySQL
+dialect: const JSONOperators
+dialect: const JSONSQLServer
+dialect: const JSONSQLite
 dialect: const LateralJoin
 dialect: const Merge
 dialect: const OnConflict
@@ -707,6 +718,7 @@ dialect: type ChangedRowsOnly
 dialect: type DSNChecker
 dialect: type Dialect
 dialect: type Feature
+dialect: type JSONStyle
 dialect: type Syntactic
 dialect: type Syntax
 dialect/postgres: func (Point) ColumnType(string) string
@@ -817,6 +829,13 @@ migrate: var ErrUnconfirmed
 qb: const CrossJoin
 qb: const FullJoin
 qb: const InnerJoin
+qb: const JSONBool
+qb: const JSONDocument
+qb: const JSONFloat
+qb: const JSONInteger
+qb: const JSONScalarText
+qb: const JSONText
+qb: const JSONTime
 qb: const LeftJoin
 qb: const NullsDefault
 qb: const NullsFirst
@@ -858,6 +877,11 @@ qb: type Func
 qb: type In
 qb: type Insert
 qb: type IsNull
+qb: type JSONContains
+qb: type JSONHasKey
+qb: type JSONLength
+qb: type JSONType
+qb: type JSONValue
 qb: type Join
 qb: type JoinKind
 qb: type Lazy

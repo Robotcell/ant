@@ -125,6 +125,10 @@ The work keeps to these. A change that breaks one needs a decision.
 - [x] JSON columns: `ant.JSON[T]`
 - [x] JSON path conditions: `postgres.JSONText(&Users.Meta, "a", "b")`
 - [x] JSON contains and length conditions: `postgres.JSONContains`, `JSONHasKey`, `JSONLength`
+- [x] Typed probes into JSON columns: `ant.Eq(&Users.Meta.V.Address.City, "Riga")`, in conditions, ordering and projections on every database
+- [x] JSON conditions on every database: `ant.JSONContains`, `JSONHasKey`, `JSONHas`, `JSONLength`, `JSONText`
+- [ ] Index into an array or a map inside a JSON column through a probe: `&Users.Meta.V.Tags[0]`
+  - Skipped: a slice or map in the probe is nil, so its elements have no address to resolve, and allocating one would fix its length. `ant.JSONText` reads a key of a map, and `ant.JSONContains` asks for an element (decision 217).
 - [x] Update inside a JSON column: `postgres.JSONSet`
 - [x] Array columns on PostgreSQL: `postgres.Array[T]`
 - [x] PostgreSQL's own column types for standard Go types: `time.Duration` as `interval`, `net.IP` and `netip` as `inet` and `cidr`, `json.RawMessage` and maps as `jsonb`, `decimal.Decimal` as `numeric`, and plain slices as arrays
