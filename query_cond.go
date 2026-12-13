@@ -127,7 +127,7 @@ func hideEach(conds []qb.Cond) []qb.Cond {
 // compare is on for a comparison with a value, written out so that the most
 // common condition allocates no closure.
 func compare[V any](field *V, op qb.Op, v any) Cond {
-	f, model, err := fieldOf(field)
+	f, model, err := valueOf(field)
 	if err != nil {
 		return Cond{err: err}
 	}
@@ -152,10 +152,12 @@ func nullCheck[V any](field *V, negate bool) Cond {
 // Ne does, and In and NotIn are each other's opposite under Not. With one, SQL's
 // NOT of either is already the other.
 func membership[V any](field *V, values []V, negate bool) Cond {
-	column, f, model, err := columnExpr(field)
+	f, model, err := valueOf(field)
 	if err != nil {
 		return Cond{err: err}
 	}
+
+	column := model.ColumnOf(f)
 
 	nodes := make([]qb.Expr, 0, len(values))
 	null := false
@@ -250,7 +252,7 @@ func Ne[V comparable](field *V, v V) Cond {
 // under Not. A column that can't keeps its plain = or <>, which allocates no
 // closure.
 func equality[V any](field *V, v V, ne bool) Cond {
-	f, model, err := fieldOf(field)
+	f, model, err := valueOf(field)
 	if err != nil {
 		return Cond{err: err}
 	}
@@ -398,18 +400,22 @@ func IsNotNull[V any](field *V) Cond { return nullCheck(field, true) }
 
 // EqCol matches rows where two columns are equal.
 func EqCol[V comparable](a, b *V) Cond {
-	left, _, leftModel, err := columnExpr(a)
+	left, leftModel, err := valueOf(a)
 	if err != nil {
 		return Cond{err: err}
 	}
 
-	right, _, rightModel, err := columnExpr(b)
+	right, rightModel, err := valueOf(b)
 	if err != nil {
 		return Cond{err: err}
 	}
 
 	return Cond{
-		node: qb.Compare{Left: left, Op: qb.OpEq, Right: right},
+		node: qb.Compare{
+			Left:  leftModel.ColumnOf(left),
+			Op:    qb.OpEq,
+			Right: rightModel.ColumnOf(right),
+		},
 		refs: []*meta.Model{leftModel, rightModel},
 	}
 }

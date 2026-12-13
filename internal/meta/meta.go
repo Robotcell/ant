@@ -71,6 +71,10 @@ type Field struct {
 	Equal func(a, b unsafe.Pointer) bool
 	// Storage is how migrations declare the column.
 	Storage Storage
+	// JSONPath is set on a field that names a value inside a JSON column, as
+	// &Users.Meta.V.Address.City does. Such a field is read and compared, never
+	// written; Column is the JSON column's.
+	JSONPath *JSONPath
 	// Indirect means a copy of the value can share memory with it, as a pointer
 	// or a slice does, so a snapshot copies what it refers to.
 	Indirect bool
@@ -79,6 +83,8 @@ type Field struct {
 	Comparer atomic.Pointer[func(a, b unsafe.Pointer) bool]
 
 	pointer func(unsafe.Pointer) any
+	// json is the value of an ant.JSON column, for resolving probes into it.
+	json *jsonRange
 	// utc moves a scanned value of the field to UTC, nil if it holds no time.
 	utc func(unsafe.Pointer)
 	// read makes the Scanner the field is read through, nil for none (see
@@ -1448,6 +1454,10 @@ func (m *Model) ColumnOf(f *Field) qb.Expr {
 		return l.columns[f.index]
 	}
 
+	if j := f.JSONPath; j != nil {
+		return qb.JSONValue{Doc: m.ColumnOf(j.Column), Path: j.Keys, As: j.As}
+	}
+
 	return m.Col(f)
 }
 
@@ -1554,6 +1564,9 @@ type probe struct {
 	base  uintptr
 	end   uintptr // base plus the model's size, computed once at registration
 	model *Model
+	// json is set on a struct a pointer inside a JSON column of the model's
+	// probe points to, which the probe allocated (see jsonPointers).
+	json *jsonRange
 }
 
 // Probe returns the probe for T, allocating and registering it on first use.
@@ -1584,6 +1597,11 @@ func Probe[T any]() *T {
 		end:   uintptr(unsafe.Pointer(p)) + model.Type.Size(),
 		model: model,
 	})
+
+	for _, inner := range jsonPointers(model, unsafe.Pointer(p)) {
+		next = insertProbe(next, inner)
+	}
+
 	probes.Store(&next)
 
 	return p
@@ -1607,7 +1625,7 @@ func insertProbe(list []probe, add probe) []probe {
 // probeOf returns model's probe in list, or nil.
 func probeOf(list []probe, model *Model) unsafe.Pointer {
 	for _, existing := range list {
-		if existing.model == model {
+		if existing.model == model && existing.json == nil {
 			return existing.ptr
 		}
 	}
@@ -1620,6 +1638,8 @@ type Ref struct {
 	Model    *Model
 	Field    *Field
 	Relation *Relation
+	// Err says why a pointer into a JSON column's value names no value in it.
+	Err error
 }
 
 // Resolve identifies a probe field by address and type. The type is needed
@@ -1670,6 +1690,12 @@ func Resolve[V any](ptr *V) (Ref, bool) {
 
 	off := addr - p.base
 
+	if p.json != nil {
+		f, err := p.json.resolve(off, t)
+
+		return Ref{Model: p.model, Field: f, Err: err}, true
+	}
+
 	for _, f := range p.model.Fields {
 		if f.Offset == off && (f.Type == t || f.deletionTime(t)) {
 			return Ref{Model: p.model, Field: f}, true
@@ -1680,6 +1706,10 @@ func Resolve[V any](ptr *V) (Ref, bool) {
 		if r.Offset == off && r.Type == t {
 			return Ref{Model: p.model, Relation: r}, true
 		}
+	}
+
+	if f, ok, err := p.model.jsonIn(off, t); ok {
+		return Ref{Model: p.model, Field: f, Err: err}, true
 	}
 
 	return Ref{}, false
@@ -1927,6 +1957,17 @@ func walk(m *Model, t reflect.Type, offset uintptr, prefix, columnPrefix, jsonPr
 			read:       read,
 			driverOnly: read == nil && !sqlConverts(sf.Type),
 		})
+
+		if v, ok := jsonDocument(sf.Type); ok {
+			f := m.Fields[len(m.Fields)-1]
+			f.json = newJSONRange(f, v)
+		} else if sf.Type.Kind() == reflect.Pointer {
+			if v, ok := jsonDocument(sf.Type.Elem()); ok {
+				f := m.Fields[len(m.Fields)-1]
+				f.json = newJSONRange(f, v)
+				f.json.indirect = true
+			}
+		}
 	}
 
 	return nil

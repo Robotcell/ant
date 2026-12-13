@@ -36,6 +36,24 @@ const (
 	DistinctNullsOrder Feature = "NULLS FIRST or NULLS LAST against the default order in a SELECT DISTINCT"
 )
 
+// JSONStyle is how a database reads inside a JSON document.
+type JSONStyle int
+
+// The ways of reading inside a JSON document.
+const (
+	// JSONOperators is PostgreSQL's ->, ->>, ?, @> and jsonb functions.
+	JSONOperators JSONStyle = iota
+	// JSONMySQL is MySQL's JSON_EXTRACT, JSON_VALUE ... RETURNING and
+	// JSON_CONTAINS, from 8.0.21.
+	JSONMySQL
+	// JSONMariaDB is MariaDB's JSON_EXTRACT, JSON_VALUE and JSON_CONTAINS.
+	JSONMariaDB
+	// JSONSQLite is SQLite's json_extract, json_type and json_each.
+	JSONSQLite
+	// JSONSQLServer is SQL Server's JSON_VALUE, JSON_QUERY and OPENJSON.
+	JSONSQLServer
+)
+
 // Syntax says where a dialect's SQL differs from what Render writes, which is
 // PostgreSQL's. The zero value changes nothing, so a dialect states only its
 // differences.
@@ -158,6 +176,8 @@ type Syntax struct {
 	// returns. Empty is EXPLAIN.
 	Explain string
 
+	// JSON is how the database reads inside a JSON document.
+	JSON JSONStyle
 	// Functions renames functions, such as LENGTH to LEN.
 	Functions map[string]string
 	// MaxParameters is the most bound values in one statement. The default is

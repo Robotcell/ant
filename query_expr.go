@@ -24,14 +24,15 @@ type Expr[V any] struct {
 	nullable bool
 }
 
-// Col returns the expression for a column.
+// Col returns the expression for a column, or for a value inside an ant.JSON
+// column, as &Users.Meta.V.Address.City, read as its Go type (decision 217).
 func Col[V any](field *V) Expr[V] {
-	col, f, model, err := columnExpr(field)
+	f, model, err := valueOf(field)
 	if err != nil {
 		return Expr[V]{err: err}
 	}
 
-	return Expr[V]{node: col, refs: model.Self(), nullable: canBeNull(f)}
+	return Expr[V]{node: model.ColumnOf(f), refs: model.Self(), nullable: canBeNull(f)}
 }
 
 // SQL returns an expression from raw SQL. Each ? takes the next argument, and
@@ -376,15 +377,23 @@ func aggregateRelated[O, R, V any](
 	conds []Cond,
 	wrap func(qb.Expr) qb.Expr,
 ) Expr[O] {
-	f, _, err := fieldOf(field)
+	f, _, err := readFieldOf(field)
 	if err != nil {
 		return Expr[O]{err: err}
 	}
 
 	return relatedExpr[O, R](rel, conds, func(*meta.Field) qb.Expr {
-		column := qb.Column{Alias: relatedAlias, Name: f.Column}
+		var value qb.Expr = qb.Column{Alias: relatedAlias, Name: f.Column}
 
-		return wrap(qb.Func{Name: name, Args: []qb.Expr{column}})
+		if j := f.JSONPath; j != nil {
+			value = qb.JSONValue{
+				Doc:  qb.Column{Alias: relatedAlias, Name: j.Column.Column},
+				Path: j.Keys,
+				As:   j.As,
+			}
+		}
+
+		return wrap(qb.Func{Name: name, Args: []qb.Expr{value}})
 	})
 }
 

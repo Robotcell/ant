@@ -450,6 +450,10 @@ func (r *renderer) node(e qb.Expr) {
 		}
 
 		r.cond(e)
+	case qb.JSONValue:
+		r.jsonValue(e)
+	case qb.JSONLength:
+		r.jsonLength(e)
 	default:
 		r.fail("expression", e)
 	}
@@ -1872,6 +1876,10 @@ var operators = map[qb.Op]string{
 func (r *renderer) cond(c qb.Cond) {
 	switch c := c.(type) {
 	case qb.Compare:
+		if r.sqliteTime(c.Left) {
+			c.Right = sqliteTimeOf(c.Right)
+		}
+
 		if c.Op == qb.OpILike && r.s.NoILike {
 			r.write("LOWER(")
 			r.expr(c.Left)
@@ -1895,8 +1903,22 @@ func (r *renderer) cond(c qb.Cond) {
 			r.expr(c.Right)
 		}
 	case qb.In:
+		if r.sqliteTime(c.Left) && c.Sub == nil {
+			values := make([]qb.Expr, len(c.Values))
+
+			for i, v := range c.Values {
+				values[i] = sqliteTimeOf(v)
+			}
+
+			c.Values = values
+		}
+
 		r.in(c)
 	case qb.Between:
+		if r.sqliteTime(c.Left) {
+			c.Low, c.High = sqliteTimeOf(c.Low), sqliteTimeOf(c.High)
+		}
+
 		r.expr(c.Left)
 		r.write(" BETWEEN ")
 		r.expr(c.Low)
@@ -1943,6 +1965,10 @@ func (r *renderer) cond(c qb.Cond) {
 		r.write("NOT (")
 		r.cond(c.Child)
 		r.write(")")
+	case qb.JSONHasKey:
+		r.jsonHasKey(c)
+	case qb.JSONContains:
+		r.jsonContains(c)
 	default:
 		r.fail("condition", c)
 	}
