@@ -29,6 +29,32 @@ type JSONPath struct {
 	Keys []string
 	// As is the type the value is read and compared as.
 	As qb.JSONType
+	// OwnJSON marks a Go type that writes its own JSON, as a decimal or a
+	// uuid does: it is read as text, which equals as the value does but does
+	// not order as it does.
+	OwnJSON bool
+}
+
+// JSONKey checks that key reads the same on every database. encoding/json
+// writes <, > and & as \u003c, \u003e and \u0026, and U+2028 and U+2029 as
+// escapes too, which SQL Server's paths and MariaDB's JSON_CONTAINS_PATH
+// compare with undecoded; and MariaDB reads no key that starts with -. Such a
+// key would match on some databases and not on others, so it is refused on all
+// (decision 217).
+func JSONKey(key string) error {
+	if strings.HasPrefix(key, "-") {
+		return fmt.Errorf("key %q starts with -, which MariaDB cannot read", key)
+	}
+
+	if i := strings.IndexAny(key, "<>&\u2028\u2029"); i >= 0 {
+		return fmt.Errorf(
+			"key %q holds %q, which encoding/json escapes and SQL Server and MariaDB then cannot find",
+			key,
+			[]rune(key[i:])[0],
+		)
+	}
+
+	return nil
 }
 
 // antJSON is the package of ant.JSON, which this package cannot import.
@@ -121,7 +147,12 @@ func (j *jsonRange) field(keys []string, names string, t reflect.Type) *Field {
 		Type:      t,
 		Sensitive: j.column.Sensitive,
 		Storage:   Storage{Nullable: &nullable},
-		JSONPath:  &JSONPath{Column: j.column, Keys: keys, As: JSONTypeOf(t)},
+		JSONPath: &JSONPath{
+			Column:  j.column,
+			Keys:    keys,
+			As:      JSONTypeOf(t),
+			OwnJSON: ownJSON(t),
+		},
 	}
 }
 
@@ -137,6 +168,16 @@ func marshals(t reflect.Type) bool {
 
 	return t.Implements(jsonMarshaler) || p.Implements(jsonMarshaler) ||
 		t.Implements(textMarshaler) || p.Implements(textMarshaler)
+}
+
+// ownJSON reports whether t, or what it points to, writes its own JSON, other
+// than a time, which is read as one.
+func ownJSON(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	return t != timeType && marshals(t)
 }
 
 // JSONTypeOf is how a value of Go type t inside a JSON document is read and
@@ -159,8 +200,12 @@ func JSONTypeOf(t reflect.Type) qb.JSONType {
 	case reflect.Bool:
 		return qb.JSONBool
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		reflect.Uint8, reflect.Uint16, reflect.Uint32:
 		return qb.JSONInteger
+	case reflect.Uint, reflect.Uint64, reflect.Uintptr:
+		// Past the largest int64, which a cast to a signed integer
+		// overflows or reads wrong.
+		return qb.JSONUnsigned
 	case reflect.Float32, reflect.Float64:
 		return qb.JSONFloat
 	case reflect.Struct, reflect.Map, reflect.Array:
@@ -208,6 +253,13 @@ func jsonMember(sf reflect.StructField) (key string, promoted, written bool, err
 			"%s is tagged json:%q, a name with a character encoding/json reserves",
 			sf.Name,
 			name,
+		)
+	case name != "" && JSONKey(name) != nil:
+		return "", false, false, fmt.Errorf(
+			"%s is tagged json:%q: %w; rename the json tag",
+			sf.Name,
+			name,
+			JSONKey(name),
 		)
 	case name != "":
 		return name, false, true, nil

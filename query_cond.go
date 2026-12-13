@@ -50,14 +50,20 @@ func orNull(c qb.Cond, column qb.Expr) qb.Cond {
 	return qb.Or{Children: []qb.Cond{c, qb.IsNull{Left: column}}}
 }
 
-// on builds a condition on one column.
+// on builds a condition on one column, or on a value inside a JSON column
+// other than an object or an array, which only IsNull asks about.
 func on[V any](field *V, node func(qb.Expr) qb.Cond) Cond {
-	col, f, model, err := columnExpr(field)
+	f, model, err := valueOf(field)
 	if err != nil {
 		return Cond{err: err}
 	}
 
-	built := node(col)
+	return onField(f, model, node)
+}
+
+// onField is on for a resolved field.
+func onField(f *meta.Field, model *meta.Model, node func(qb.Expr) qb.Cond) Cond {
+	built := node(model.ColumnOf(f))
 
 	if f.Sensitive {
 		built = hideParams(built)
@@ -128,6 +134,10 @@ func hideEach(conds []qb.Cond) []qb.Cond {
 // common condition allocates no closure.
 func compare[V any](field *V, op qb.Op, v any) Cond {
 	f, model, err := valueOf(field)
+	if err == nil && op != qb.OpLike && op != qb.OpILike {
+		err = unordered(f, model)
+	}
+
 	if err != nil {
 		return Cond{err: err}
 	}
@@ -142,8 +152,32 @@ func compare[V any](field *V, op qb.Op, v any) Cond {
 	}
 }
 
+// nullCheck is IsNull or IsNotNull, which also ask whether an object or an
+// array inside a JSON column is there.
 func nullCheck[V any](field *V, negate bool) Cond {
-	return on(field, func(c qb.Expr) qb.Cond { return qb.IsNull{Left: c, Negate: negate} })
+	f, model, err := readFieldOf(field)
+	if err != nil {
+		return Cond{err: err}
+	}
+
+	return onField(f, model, func(c qb.Expr) qb.Cond { return qb.IsNull{Left: c, Negate: negate} })
+}
+
+// unordered refuses an order comparison on a value inside a JSON column whose
+// Go type writes its own JSON: it is read as text, which orders "10" before
+// "9".
+func unordered(f *meta.Field, model *meta.Model) error {
+	if f.JSONPath == nil || !f.JSONPath.OwnJSON {
+		return nil
+	}
+
+	return fmt.Errorf(
+		"%w: %s.%s is %s, which writes its own JSON, so it compares as text: Eq, Ne and In work, ordering does not",
+		ErrJSONPath,
+		model.Type.Name(),
+		f.Name,
+		f.Type,
+	)
 }
 
 // membership is In or NotIn. A value stored as NULL means what it means to Eq
@@ -315,7 +349,16 @@ func NotIn[V comparable](field *V, values ...V) Cond { return membership(field, 
 
 // Between matches rows where field is within low and high, inclusive.
 func Between[V any](field *V, low, high V) Cond {
-	return on(field, func(c qb.Expr) qb.Cond {
+	f, model, err := valueOf(field)
+	if err == nil {
+		err = unordered(f, model)
+	}
+
+	if err != nil {
+		return Cond{err: err}
+	}
+
+	return onField(f, model, func(c qb.Expr) qb.Cond {
 		return qb.Between{Left: c, Low: qb.Param{Value: low}, High: qb.Param{Value: high}}
 	})
 }

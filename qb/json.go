@@ -23,6 +23,9 @@ const (
 	// JSONScalarText is any scalar as text: a string as it is, and a number
 	// or a bool as JSON writes it, as 30 or true.
 	JSONScalarText
+	// JSONUnsigned is a whole number from 0 up to the largest uint64, past
+	// the largest bigint.
+	JSONUnsigned
 )
 
 // JSONValue reads the value at Path inside the JSON document Doc, such as a

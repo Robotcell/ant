@@ -2,6 +2,8 @@ package dialect
 
 import (
 	"encoding/json"
+	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -116,10 +118,11 @@ func (r *renderer) jsonValue(v qb.JSONValue) {
 
 func (r *renderer) pgJSONValue(v qb.JSONValue) {
 	types := map[qb.JSONType]string{
-		qb.JSONInteger: "bigint",
-		qb.JSONFloat:   "double precision",
-		qb.JSONBool:    "boolean",
-		qb.JSONTime:    "timestamptz",
+		qb.JSONInteger:  "bigint",
+		qb.JSONUnsigned: "numeric",
+		qb.JSONFloat:    "double precision",
+		qb.JSONBool:     "boolean",
+		qb.JSONTime:     "timestamptz",
 	}
 
 	cast, ok := types[v.As]
@@ -146,6 +149,8 @@ func (r *renderer) mysqlJSONValue(v qb.JSONValue) {
 	switch v.As {
 	case qb.JSONInteger, qb.JSONBool:
 		r.jsonCall("JSON_VALUE", v.Doc, v.Path, " RETURNING SIGNED")
+	case qb.JSONUnsigned:
+		r.jsonCall("JSON_VALUE", v.Doc, v.Path, " RETURNING UNSIGNED")
 	case qb.JSONFloat:
 		r.jsonCall("JSON_VALUE", v.Doc, v.Path, " RETURNING DOUBLE")
 	case qb.JSONTime:
@@ -161,6 +166,10 @@ func (r *renderer) mariaJSONValue(v qb.JSONValue) {
 		r.write("CAST(")
 		r.jsonCall("JSON_VALUE", v.Doc, v.Path, "")
 		r.write(" AS SIGNED)")
+	case qb.JSONUnsigned:
+		r.write("CAST(")
+		r.jsonCall("JSON_VALUE", v.Doc, v.Path, "")
+		r.write(" AS UNSIGNED)")
 	case qb.JSONFloat:
 		r.write("CAST(")
 		r.jsonCall("JSON_VALUE", v.Doc, v.Path, "")
@@ -231,12 +240,90 @@ func (r *renderer) sqliteJSONValue(v qb.JSONValue) {
 	r.jsonCall("json_extract", v.Doc, v.Path, "")
 }
 
-// sqliteTime reports whether e is a time read from a JSON document on SQLite,
-// which the values compared with it must be put in sqliteTimeFormat to match.
-func (r *renderer) sqliteTime(e qb.Expr) bool {
+// jsonOperand returns how a value compared with e is to be written, when e is
+// a value read from a JSON document whose database needs it: nil otherwise.
+func (r *renderer) jsonOperand(e qb.Expr) func(qb.Expr) qb.Expr {
 	v, ok := e.(qb.JSONValue)
+	if !ok {
+		return nil
+	}
 
-	return ok && v.As == qb.JSONTime && r.s.JSON == JSONSQLite
+	mysql := r.s.JSON == JSONMySQL || r.s.JSON == JSONMariaDB
+
+	switch {
+	case v.As == qb.JSONTime && r.s.JSON == JSONSQLite:
+		return sqliteTimeOf
+	case v.As == qb.JSONTime && mysql:
+		return boundAs(mysqlTimeText)
+	case v.As == qb.JSONUnsigned && r.s.JSON == JSONSQLite:
+		return boundAs(unsignedAs(func(u uint64) any { return float64(u) }))
+	case v.As == qb.JSONUnsigned && r.s.JSON == JSONSQLServer:
+		return boundAs(unsignedAs(func(u uint64) any { return strconv.FormatUint(u, 10) }))
+	}
+
+	return nil
+}
+
+// boundAs returns what writes a bound value as f gives it, a secret one kept
+// secret.
+func boundAs(f func(any) any) func(qb.Expr) qb.Expr {
+	var each func(any) any
+
+	each = func(v any) any {
+		if s, ok := v.(qb.Secret); ok {
+			return qb.Secret{V: each(s.V)}
+		}
+
+		return f(v)
+	}
+
+	return func(e qb.Expr) qb.Expr {
+		if p, ok := qb.ParamOf(e); ok {
+			return qb.Param{Value: each(p.Value)}
+		}
+
+		return e
+	}
+}
+
+// mysqlTimeText is v as DATETIME text in UTC, if v is a time. The driver
+// writes the zero time as 0000-00-00, which matches no time a document holds,
+// where encoding/json writes 0001-01-01.
+func mysqlTimeText(v any) any {
+	const layout = "2006-01-02 15:04:05.999999"
+
+	switch t := v.(type) {
+	case time.Time:
+		return t.UTC().Format(layout)
+	case *time.Time:
+		if t != nil {
+			return t.UTC().Format(layout)
+		}
+	}
+
+	return v
+}
+
+// unsignedAs returns what writes an unsigned integer past the largest int64 as
+// f gives it: database/sql binds none such, and SQLite reads one from a
+// document as a real, SQL Server compares it with a decimal.
+func unsignedAs(f func(uint64) any) func(any) any {
+	return func(v any) any {
+		rv := reflect.ValueOf(v)
+
+		for rv.Kind() == reflect.Pointer && !rv.IsNil() {
+			rv = rv.Elem()
+		}
+
+		switch rv.Kind() {
+		case reflect.Uint, reflect.Uint64, reflect.Uintptr:
+			if u := rv.Uint(); u > math.MaxInt64 {
+				return f(u)
+			}
+		}
+
+		return v
+	}
 }
 
 // sqliteTimeOf is e in sqliteTimeFormat. A bound time is written as text
@@ -274,6 +361,10 @@ func (r *renderer) mssqlJSONValue(v qb.JSONValue) {
 		r.write("CAST(")
 		r.jsonCall("JSON_VALUE", v.Doc, v.Path, "")
 		r.write(" AS bigint)")
+	case qb.JSONUnsigned:
+		r.write("CAST(")
+		r.jsonCall("JSON_VALUE", v.Doc, v.Path, "")
+		r.write(" AS decimal(20, 0))")
 	case qb.JSONFloat:
 		r.write("CAST(")
 		r.jsonCall("JSON_VALUE", v.Doc, v.Path, "")

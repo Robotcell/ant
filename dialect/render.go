@@ -1876,8 +1876,8 @@ var operators = map[qb.Op]string{
 func (r *renderer) cond(c qb.Cond) {
 	switch c := c.(type) {
 	case qb.Compare:
-		if r.sqliteTime(c.Left) {
-			c.Right = sqliteTimeOf(c.Right)
+		if bind := r.jsonOperand(c.Left); bind != nil {
+			c.Right = bind(c.Right)
 		}
 
 		if c.Op == qb.OpILike && r.s.NoILike {
@@ -1903,11 +1903,11 @@ func (r *renderer) cond(c qb.Cond) {
 			r.expr(c.Right)
 		}
 	case qb.In:
-		if r.sqliteTime(c.Left) && c.Sub == nil {
+		if bind := r.jsonOperand(c.Left); bind != nil && c.Sub == nil {
 			values := make([]qb.Expr, len(c.Values))
 
 			for i, v := range c.Values {
-				values[i] = sqliteTimeOf(v)
+				values[i] = bind(v)
 			}
 
 			c.Values = values
@@ -1915,8 +1915,8 @@ func (r *renderer) cond(c qb.Cond) {
 
 		r.in(c)
 	case qb.Between:
-		if r.sqliteTime(c.Left) {
-			c.Low, c.High = sqliteTimeOf(c.Low), sqliteTimeOf(c.High)
+		if bind := r.jsonOperand(c.Left); bind != nil {
+			c.Low, c.High = bind(c.Low), bind(c.High)
 		}
 
 		r.expr(c.Left)
